@@ -38,7 +38,8 @@ import {
   X,
 } from "lucide-react";
 import Image from "next/image";
-import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppShell } from "@/components/ecolink/app-shell";
 import { PickupLocationPicker } from "@/features/recycling-routes/components/pickup-location-picker";
@@ -143,6 +144,8 @@ export default function RecyclePage() {
   const [existingRouteSubmission, setExistingRouteSubmission] = useState<MemberRouteSubmission | null>(null);
   const [routeSubmitting, setRouteSubmitting] = useState<RouteSubmittingState>(null);
   const [routeStatusLoading, setRouteStatusLoading] = useState(true);
+  const [routeStatusError, setRouteStatusError] = useState("");
+  const [routeSignInRequired, setRouteSignInRequired] = useState(false);
   const [submissionState, setSubmissionState] = useState<"idle" | "submitted">("idle");
   const [error, setError] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
@@ -172,30 +175,37 @@ export default function RecyclePage() {
     };
   }, []);
 
-  async function loadCurrentRouteSubmission(markLoading = true) {
+  const loadCurrentRouteSubmission = useCallback(async (markLoading = true) => {
     if (markLoading) setRouteStatusLoading(true);
+    setRouteStatusError("");
     try {
       const response = await fetch("/api/recycling-route", { cache: "no-store" });
+      setRouteSignInRequired(response.status === 401);
+      if (response.status === 401) {
+        setExistingRouteSubmission(null);
+        setPickupSchedule(undefined);
+        return;
+      }
       const body = await response.json() as { submission?: MemberRouteSubmission | null; schedule?: PickupSchedule; error?: string };
       if (!response.ok) {
-        if (response.status !== 401) setError(body.error ?? "Your recycling route status could not be loaded.");
+        setRouteStatusError(body.error ?? t("recycle.routeStatusError"));
         return;
       }
       setExistingRouteSubmission(body.submission ?? null);
       setPickupSchedule(body.schedule);
     } catch {
-      setError("Your recycling route status could not be loaded.");
+      setRouteStatusError(t("recycle.routeStatusError"));
     } finally {
       setRouteStatusLoading(false);
     }
-  }
+  }, [t]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
       void loadCurrentRouteSubmission(false);
     }, 0);
     return () => window.clearTimeout(timeoutId);
-  }, []);
+  }, [loadCurrentRouteSubmission]);
 
   async function analyze() {
     if (!file) {
@@ -399,10 +409,20 @@ export default function RecyclePage() {
 
   const submitted = submissionState === "submitted";
   const routeLocked = existingRouteSubmission !== null;
+  const routeBookingUnavailable = routeLocked || routeStatusLoading || Boolean(routeStatusError) || routeSignInRequired || routeSubmitting !== null;
+  const routeStatusNotice = routeSignInRequired ? (
+    <Alert severity="info" action={<Button component={Link} href="/sign-in?redirect_url=/recycle">{t("shell.signIn")}</Button>}>
+      {t("recycle.routeSignIn")}
+    </Alert>
+  ) : routeStatusError ? (
+    <Alert severity="error" action={<Button onClick={() => void loadCurrentRouteSubmission()}>{t("report.retry")}</Button>}>
+      {routeStatusError}
+    </Alert>
+  ) : null;
   const nextEcoLinkSchedule = {
     area: pickupSchedule?.routeArea ?? t("recycle.routeArea"),
     label: "Next Saturday EcoLink pickup",
-    window: pickupSchedule ? formatPickupSchedule(pickupSchedule) : "Loading Saturday 8:00–11:00 AM schedule…",
+    window: pickupSchedule ? formatPickupSchedule(pickupSchedule) : routeStatusLoading ? t("recycle.routeChecking") : t("recycle.scheduleUnavailable"),
   };
 
   return (
@@ -451,7 +471,7 @@ export default function RecyclePage() {
 
             {routeStatusLoading && (
               <Alert severity="info" sx={{ borderRadius: 2 }}>
-                Checking whether you already submitted a route request...
+                {t("recycle.routeChecking")}
               </Alert>
             )}
 
@@ -531,7 +551,6 @@ export default function RecyclePage() {
                 }}
               >
                 <CardActionArea
-                  disabled={routeLocked || routeStatusLoading || routeSubmitting !== null}
                   onClick={() => { setFulfillmentOption("truck"); setPickupDrawerOpen(true); }}
                   sx={{ p: 2 }}
                 >
@@ -561,7 +580,6 @@ export default function RecyclePage() {
                 }}
               >
                 <CardActionArea
-                  disabled={routeLocked || routeStatusLoading || routeSubmitting !== null}
                   onClick={() => setFulfillmentOption("center")}
                   sx={{ p: 2 }}
                 >
@@ -593,6 +611,7 @@ export default function RecyclePage() {
 
             {fulfillmentOption === "center" && (
               <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+                {routeStatusNotice}
                 <Box>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800, color: "secondary.main" }}>
                     {matchingCenters.length > 0 ? t("recycle.matchingCenters", { count: matchingCenters.length }) : t("recycle.noMatches")}
@@ -630,7 +649,7 @@ export default function RecyclePage() {
 
                               <Button
                                 fullWidth
-                                disabled={routeLocked || routeSubmitting !== null}
+                                disabled={routeBookingUnavailable}
                                 onClick={() => submitCenterDropoffRoute(center)}
                                 startIcon={routeSubmitting === "center_dropoff" ? <LoaderCircle className="spin" size={14} /> : <CheckCircle2 size={14} />}
                                 sx={{ mt: 2, minHeight: 38 }}
@@ -952,6 +971,9 @@ export default function RecyclePage() {
             <Divider sx={{ mb: 2 }} />
 
             <Stack spacing={2.5}>
+              {routeStatusNotice}
+              {error && <Alert severity="error">{error}</Alert>}
+              {existingRouteSubmission && <Alert severity="info">{routeSubmissionSummary(existingRouteSubmission)}</Alert>}
               <Paper elevation={0} sx={{ p: 2, bgcolor: "rgba(8, 124, 120, 0.05)", border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
                 <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{nextEcoLinkSchedule.label}</Typography>
                 <Typography variant="subtitle2" sx={{ fontWeight: 800, mt: 0.5 }}>{nextEcoLinkSchedule.window}</Typography>
@@ -982,7 +1004,7 @@ export default function RecyclePage() {
               />
 
               <Button
-                disabled={routeLocked || routeSubmitting !== null || !pickupSchedule || !pickupCoordinates}
+                disabled={routeBookingUnavailable || !pickupSchedule || !pickupCoordinates}
                 type="submit"
                 variant="contained"
                 startIcon={routeSubmitting === "pickup" ? <LoaderCircle className="spin" size={16} /> : <CalendarClock size={16} />}
